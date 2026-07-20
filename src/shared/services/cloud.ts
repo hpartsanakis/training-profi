@@ -1,0 +1,11 @@
+import { cloudRead, cloudUpsert, ensureFreshSession, type CloudSession } from './supabase'
+import { KEYS, readLocal, writeLocal } from './storage'
+const SYNC_META='training-profi-sync-meta'
+const mappings=[['profiles',KEYS.profile],['app_settings',KEYS.settings],['exercise_library',KEYS.exercises],['training_plans',KEYS.plan],['workout_sessions',KEYS.history],['health_entries',KEYS.health],['app_data',KEYS.appData]] as const
+export type SyncResult={session:CloudSession;direction:'push'|'pull';syncedAt:string;items:number}
+export const getSyncMeta=()=>readLocal<{lastSync?:string;pending?:number;lastError?:string}>(SYNC_META,{pending:0})
+const fallback=(table:string)=>table==='profiles'||table==='app_settings'||table==='app_data'?{}:[]
+export async function pushAllToCloud(raw:CloudSession):Promise<SyncResult>{const session=await ensureFreshSession(raw);for(const[table,key]of mappings)await cloudUpsert(table,session.user.id,readLocal(key,fallback(table)),session.access_token);const syncedAt=new Date().toISOString();writeLocal(KEYS.lastSync,syncedAt);writeLocal(SYNC_META,{lastSync:syncedAt,pending:0});return{session,direction:'push',syncedAt,items:mappings.length}}
+export async function pullAllFromCloud(raw:CloudSession):Promise<SyncResult>{const session=await ensureFreshSession(raw);for(const[table,key]of mappings){const row=await cloudRead(table,session.user.id,session.access_token);if(row?.payload!==undefined)writeLocal(key,row.payload)}const syncedAt=new Date().toISOString();writeLocal(KEYS.lastSync,syncedAt);writeLocal(SYNC_META,{lastSync:syncedAt,pending:0});return{session,direction:'pull',syncedAt,items:mappings.length}}
+export async function smartSync(raw:CloudSession):Promise<SyncResult>{const session=await ensureFreshSession(raw);const remote=await cloudRead('app_data',session.user.id,session.access_token);const local=readLocal<Record<string,unknown>>(KEYS.appData,{});const localUpdated=String(local.updatedAt||'');if(remote?.updated_at&&remote.updated_at>localUpdated)return pullAllFromCloud(session);return pushAllToCloud(session)}
+export async function cloudHasData(raw:CloudSession){const session=await ensureFreshSession(raw);return Boolean(await cloudRead('profiles',session.user.id,session.access_token))}
